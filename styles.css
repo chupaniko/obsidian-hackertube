@@ -61,6 +61,18 @@
   border: 0;
 }
 
+.ht-preview-player {
+  width: min(100%, 420px);
+  aspect-ratio: 9 / 16;
+}
+
+.ht-stage webview,
+.ht-preview-player :is(webview, iframe) {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 .ht-gutter {
   grid-row: 1;
   grid-column: 1;
@@ -94,7 +106,7 @@
   gap: 6px 10px;
 }
 
-.ht-feed :is(.ht-record, .ht-archive, .ht-word-button) {
+.ht-feed :is(.ht-record, .ht-archive, .ht-word-button, .ht-reaction-toggle, .ht-reaction-menu button) {
   min-height: 35px;
   padding: 4px 9px;
   color: #f4f4f5;
@@ -103,6 +115,38 @@
 }
 
 .ht-feed .ht-word-button { min-width: 35px; }
+
+.ht-reaction { position: relative; }
+.ht-reaction-menu {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 4px);
+  left: 0;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid #55555d;
+  border-radius: 6px;
+  background: #28282e;
+}
+.ht-reaction-menu button { display: block; width: 100%; text-align: left; }
+.ht-reaction-menu button:disabled { opacity: .5; }
+.ht-reaction-error {
+  display: block;
+  max-width: 15rem;
+  color: var(--text-error, #e37171);
+}
+.ht-reaction-dialog {
+  color: var(--text-normal, #202124);
+  background: var(--background-primary, white);
+  border: 1px solid var(--background-modifier-border, #888);
+  border-radius: 8px;
+  padding: 16px;
+  max-width: calc(100vw - 32px);
+}
+.ht-reaction-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.ht-reaction-dialog label, .ht-reaction-dialog textarea { display: block; }
+.ht-reaction-dialog textarea { width: 100%; box-sizing: border-box; margin: 6px 0 12px; }
+.ht-reaction-dialog button { margin-right: 8px; }
 
 .ht-stats {
   display: flex;

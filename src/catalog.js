@@ -2,8 +2,9 @@ export const CATALOG_PATH = "resources/hackertube/catalog.json";
 
 const ARCHIVE_AFTER = 5;
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"]);
+const TIKTOK_HOSTS = new Set(["tiktok.com", "www.tiktok.com"]);
 
-export function youtubeId(address) {
+export function parseVideoUrl(address) {
   let url;
   try {
     url = new URL(address);
@@ -12,6 +13,14 @@ export function youtubeId(address) {
   }
 
   if (!["http:", "https:"].includes(url.protocol)) return null;
+  if (TIKTOK_HOSTS.has(url.hostname)) {
+    if (url.username || url.password || url.port) return null;
+    const match = url.pathname.match(/^\/@([\w.]+)\/video\/([1-9]\d{0,19})\/?$/);
+    if (!match) return null;
+    const [, handle, id] = match;
+    return { provider: "tiktok", id, url: `https://www.tiktok.com/@${handle}/video/${id}` };
+  }
+
   let id;
   if (url.hostname === "youtu.be") {
     id = url.pathname.slice(1);
@@ -19,7 +28,8 @@ export function youtubeId(address) {
     if (url.pathname === "/watch") id = url.searchParams.get("v");
     else id = url.pathname.match(/^\/(?:shorts|embed)\/([^/]+)\/?$/)?.[1];
   }
-  return /^[\w-]{11}$/.test(id) ? id : null;
+  if (!/^[\w-]{11}$/.test(id)) return null;
+  return { provider: "youtube", id, url: `https://www.youtube.com/shorts/${id}` };
 }
 
 export function parseCatalog(text) {
@@ -28,12 +38,12 @@ export function parseCatalog(text) {
 
   const videos = new Map();
   for (const row of rows) {
-    const id = youtubeId(row?.url);
-    if (!id || typeof row.title !== "string") {
-      throw new Error("В каталоге есть ролик без корректной ссылки YouTube или названия.");
+    const source = parseVideoUrl(row?.url);
+    if (!source || typeof row.title !== "string") {
+      throw new Error("Ролику в каталоге нужны ссылка YouTube или TikTok и название.");
     }
 
-    const url = `https://www.youtube.com/shorts/${id}`;
+    const { url } = source;
     const viewCount = row.viewCount ?? 0;
     const lastViewedAt = row.lastViewedAt ?? null;
     const archived = row.archived ?? (viewCount >= ARCHIVE_AFTER);
@@ -42,7 +52,8 @@ export function parseCatalog(text) {
         typeof archived !== "boolean") {
       throw new Error(`Некорректная история просмотров для ${url}.`);
     }
-    if (!videos.has(url)) videos.set(url, { ...row, url, viewCount, lastViewedAt, archived });
+    const key = `${source.provider}:${source.id}`;
+    if (!videos.has(key)) videos.set(key, { ...row, url, viewCount, lastViewedAt, archived });
   }
   return [...videos.values()];
 }

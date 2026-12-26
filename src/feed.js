@@ -1,5 +1,6 @@
-import { mountPlayer } from "./player.js";
-import { youtubeId } from "./catalog.js";
+import { mountPlayer, mountTikTokPlayer } from "./player.js";
+import { parseVideoUrl } from "./catalog.js";
+import { createReactionControl } from "./reaction-control.js";
 
 const HISTORY_LIMIT = 100;
 let feedId = 0;
@@ -9,7 +10,9 @@ const viewedDate = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer = mountPlayer }) {
+export function mountFeed(root, rotation, {
+  onWatched, onShown, onArchive, onReaction, getReaction, createPlayer = mountPlayer, desktopTikTok = false,
+}) {
   const document = root.ownerDocument;
   const window = document.defaultView;
   const create = (tag, className, text) => {
@@ -42,18 +45,21 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
 
   function buildCard(entry) {
     const { video } = entry;
-    const videoId = youtubeId(video.url);
+    const source = parseVideoUrl(video.url);
     const slide = create("section", "ht-slide");
     const gutterLeft = create("div", "ht-gutter");
     const gutterRight = create("div", "ht-gutter");
     const stage = create("div", "ht-stage");
-    const poster = create("img", "ht-poster");
-    poster.alt = "";
-    poster.loading = "lazy";
-    poster.src = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    if (source.provider === "youtube") {
+      const poster = create("img", "ht-poster");
+      poster.alt = "";
+      poster.loading = "lazy";
+      poster.src = `https://i.ytimg.com/vi/${source.id}/hqdefault.jpg`;
+      stage.append(poster);
+    }
     const playerHost = create("div", "ht-player");
-    stage.append(poster, playerHost);
-    const message = create("p", "ht-message", "Загрузка YouTube…");
+    stage.append(playerHost);
+    const message = create("p", "ht-message");
     message.hidden = true;
     const footer = create("footer", "ht-footer");
 
@@ -105,16 +111,26 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
       if (!entry.marked) return save(count, onWatched, "Не удалось сохранить просмотр.");
     }
 
+    const reaction = onReaction && getReaction ? createReactionControl({
+      create, video, getReaction, onReaction, refresh: layout,
+      restoreFocus: () => feed.focus({ preventScroll: true }),
+    }) : null;
+
     function updateMark() {
       archive.hidden = !rotation.isAvailable(video);
       count.hidden = entry.marked || archive.hidden;
       count.disabled = archive.disabled = entry.pending;
+      if (reaction) {
+        reaction.control.hidden = archive.hidden;
+        reaction.update();
+      }
     }
 
     updateMark();
     count.addEventListener("click", record);
     archive.addEventListener("click", () => save(archive, onArchive, "Не удалось архивировать ролик."));
     actions.append(count, archive, status);
+    if (reaction) actions.append(reaction.control);
     const word = typeof video.word === "string" ? video.word.trim() : "";
     if (word) {
       const hint = create("span", "ht-word-hint");
@@ -133,7 +149,7 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
     }
     footer.append(message, actions, stats);
     slide.append(gutterLeft, stage, gutterRight, footer);
-    return { slide, playerHost, message, record, updateStats, updateMark };
+    return { slide, source, playerHost, message, record, reaction, updateStats, updateMark };
   }
 
   function neighbor(direction) {
@@ -168,11 +184,14 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
     const current = history[cursor];
     if (!current || playing === current || document.hidden || !feed.clientHeight) return;
     stopPlayer();
-    const { playerHost, message, record } = cards.get(current);
+    const { source, playerHost, message, record } = cards.get(current);
     message.hidden = true;
     playing = current;
-    const video = { ...current.video, id: youtubeId(current.video.url) };
-    unmountPlayer = createPlayer(playerHost, video, {
+    onShown?.(current.video);
+    const video = { ...current.video, id: source.id };
+    const mount = source.provider === "tiktok" ? mountTikTokPlayer : createPlayer;
+    unmountPlayer = mount(playerHost, video, {
+      desktop: desktopTikTok,
       onWatched: record,
       onError: (text) => {
         message.textContent = text;
@@ -189,6 +208,10 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
     }
 
     let current = history[cursor];
+    if (current && rotation.isBlocked?.(current.video)) {
+      const replacement = neighbor(1) ?? nextPreview() ?? neighbor(-1);
+      if (replacement) return showEntry(replacement);
+    }
     const previous = neighbor(-1);
     const next = current && (neighbor(1) ?? nextPreview());
     if (current && !rotation.isAvailable(current.video) && !previous && !next) {
@@ -200,6 +223,7 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
 
     windowEntries = [previous, current, next].filter(Boolean);
     for (const [entry, card] of cards) {
+      if (entry !== current) card.reaction?.close();
       if (!windowEntries.includes(entry)) {
         card.slide.remove();
         cards.delete(entry);
@@ -278,11 +302,18 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
     feed.scrollTo({ top: cards.get(target).slide.offsetTop, behavior: reducedMotion ? "instant" : "smooth" });
   }
 
+  function closeOtherMenus(event) {
+    for (const { reaction } of cards.values()) {
+      if (reaction && !reaction.control.contains(event.target)) reaction.close();
+    }
+  }
+
   root.replaceChildren(feed, empty);
   feed.addEventListener("scroll", onScroll, { passive: true });
   feed.addEventListener("scrollend", settle);
   feed.addEventListener("keydown", onKeyDown);
   document.addEventListener("visibilitychange", onVisibilityChange);
+  document.addEventListener("pointerdown", closeOtherMenus);
   const sizeWatcher = new window.ResizeObserver(() => {
     if (feed.clientHeight !== viewportHeight) layout();
   });
@@ -294,6 +325,7 @@ export function mountFeed(root, rotation, { onWatched, onArchive, createPlayer =
     dispose() {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("pointerdown", closeOtherMenus);
       sizeWatcher.disconnect();
       window.clearTimeout(settleTimer);
       stopPlayer();

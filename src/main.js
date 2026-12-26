@@ -1,7 +1,11 @@
-import { Component, ItemView, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
-import { archiveVideo, CATALOG_PATH, parseCatalog, recordView } from "./catalog.js";
+import { Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
+import { archiveVideo, CATALOG_PATH, parseCatalog, parseVideoUrl, recordView } from "./catalog.js";
 import { mountFeed } from "./feed.js";
+import { createShowHistory } from "./show-history.js";
+import { mountTikTokPlayer } from "./player.js";
 import { createRotation } from "./rotation.js";
+import { watchObsidianYouTube } from "./obsidian-youtube-progress.js";
+import { applyReaction, parseReactions, rankingPreferences, reactionInfo, REACTIONS_PATH } from "./reactions.js";
 
 const VIEW_TYPE = "hackertube-feed";
 
@@ -20,7 +24,10 @@ class HackertubeView extends ItemView {
       const catalog = vault.getAbstractFileByPath(CATALOG_PATH);
       if (!(catalog instanceof TFile)) throw new Error(`Нужен файл ${CATALOG_PATH}.`);
       let catalogText = await vault.read(catalog);
-      const rotation = createRotation(parseCatalog(catalogText));
+      const showHistory = createShowHistory(root.ownerDocument.defaultView, vault.getName());
+      const rotation = createRotation(parseCatalog(catalogText), undefined, undefined, {
+        recentlyShown: showHistory.recentUrls,
+      });
       if (!root.isConnected) return;
       async function saveProgress(video, update) {
         const file = vault.getAbstractFileByPath(CATALOG_PATH);
@@ -38,12 +45,70 @@ class HackertubeView extends ItemView {
         return entry;
       }
 
-      const feed = mountFeed(root, rotation, {
+      let reactions = parseReactions();
+      let reactionRead = 0;
+      let feed;
+      const prefError = root.ownerDocument.createElement("p");
+      prefError.className = "ht-empty";
+      async function refreshReactions() {
+        const version = ++reactionRead;
+        try {
+          const file = vault.getAbstractFileByPath(REACTIONS_PATH);
+          const next = parseReactions(file ? await vault.read(file) : "{}");
+          if (version !== reactionRead || !root.isConnected) return;
+          reactions = next;
+          rotation.setPreferences(rankingPreferences(next));
+          prefError.textContent = "";
+          prefError.remove();
+          feed?.refresh();
+        } catch (err) {
+          if (version !== reactionRead || !root.isConnected) return;
+          prefError.textContent = "Не удалось прочитать реакции: " + err.message;
+          root.append(prefError);
+        }
+      }
+      async function react(video, kind, plots) {
+        let file = vault.getAbstractFileByPath(REACTIONS_PATH);
+        if (!file) {
+          try {
+            file = await vault.create(REACTIONS_PATH, "{}\n");
+          } catch (err) {
+            file = vault.getAbstractFileByPath(REACTIONS_PATH);
+            if (!file) throw err;
+          }
+        }
+        await vault.process(file, (contents) => {
+          const next = parseReactions(contents);
+          applyReaction(next, video, kind, plots);
+          return JSON.stringify(next, null, 2) + "\n";
+        });
+        await refreshReactions();
+      }
+      const watchReactions = file => {
+        if (file.path === REACTIONS_PATH) void refreshReactions();
+      };
+      const prefWatchers = ["create", "modify", "delete"].map(event => vault.on(event, watchReactions));
+      prefWatchers.push(vault.on("rename", (file, oldPath) => {
+        if (oldPath === REACTIONS_PATH || file.path === REACTIONS_PATH) void refreshReactions();
+      }));
+      const stopWatchingReactions = () => {
+        reactionRead++;
+        for (const watcher of prefWatchers) vault.offref(watcher);
+      };
+      this.unmount = stopWatchingReactions;
+      await refreshReactions();
+      if (!root.isConnected || !this.unmount) return;
+      feed = mountFeed(root, rotation, {
         createPlayer: Platform.isIosApp ? this.mountObsidianPlayer.bind(this) : undefined,
+        desktopTikTok: Platform.isDesktopApp,
+        onShown: (video) => showHistory.record(video.url),
+        getReaction: video => reactionInfo(reactions, video),
+        onReaction: react,
         onWatched: (video) => saveProgress(video, recordView),
         onArchive: (video) => saveProgress(video, archiveVideo),
       });
 
+      if (prefError.textContent && !prefError.isConnected) root.append(prefError);
       const error = root.ownerDocument.createElement("p");
       error.className = "ht-empty";
       let readVersion = 0;
@@ -64,6 +129,7 @@ class HackertubeView extends ItemView {
         }
       });
       this.unmount = () => {
+        stopWatchingReactions();
         readVersion++;
         vault.offref(watcher);
         feed.dispose();
@@ -73,12 +139,13 @@ class HackertubeView extends ItemView {
     }
   }
 
-  mountObsidianPlayer(container, video, { onError }) {
+  mountObsidianPlayer(container, video, { onWatched, onError }) {
     const component = this.addChild(new Component());
     const embed = container.ownerDocument.createElement("div");
     embed.className = "ht-obsidian-player";
     const url = `https://www.youtube.com/watch?v=${video.id}`;
     let disposed = false;
+    let stopWatching;
 
     MarkdownRenderer.render(this.app, `![](${url})`, embed, "", component).then(() => {
       if (disposed) return;
@@ -91,8 +158,10 @@ class HackertubeView extends ItemView {
           // Obsidian's embed page forwards these parameters to YouTube's player.
           source.searchParams.set("autoplay", "1");
           source.searchParams.set("playsinline", "1");
+          source.searchParams.set("enablejsapi", "1");
           frame.allow = frame.allow ? `${frame.allow}; autoplay *` : "autoplay *";
           frame.src = source.href;
+          stopWatching = watchObsidianYouTube(container.ownerDocument.defaultView, frame, video.id, onWatched);
         }
       }
 
@@ -103,6 +172,7 @@ class HackertubeView extends ItemView {
 
     return () => {
       disposed = true;
+      stopWatching?.();
       embed.remove();
       this.removeChild(component);
     };
@@ -120,6 +190,26 @@ export default class HackertubePlugin extends Plugin {
     this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf));
     this.addRibbonIcon("film", "HackerTube", () => this.openFeed());
     this.addCommand({ id: "open-feed", name: "Открыть ленту", callback: () => this.openFeed() });
+    this.registerMarkdownCodeBlockProcessor("hackertube-tiktok", (source, element, context) => {
+      const url = source.trim();
+      const video = parseVideoUrl(url);
+      if (video?.provider !== "tiktok" || video.url !== url) {
+        element.createEl("p", { text: "Нужна одна каноническая ссылка TikTok на ролик." });
+        return;
+      }
+      const child = new MarkdownRenderChild(element);
+      context.addChild(child);
+      const button = element.createEl("button", { text: "Проверить воспроизведение" });
+      child.registerDomEvent(button, "click", () => {
+        button.remove();
+        const player = element.createDiv({ cls: "ht-preview-player" });
+        const unmount = mountTikTokPlayer(player, { id: video.id, title: "TikTok" }, {
+          desktop: Platform.isDesktopApp,
+          onError: message => element.createEl("p", { text: message }),
+        });
+        if (unmount) child.register(unmount);
+      });
+    });
   }
 
   async openFeed() {

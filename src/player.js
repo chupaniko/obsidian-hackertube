@@ -1,6 +1,86 @@
+import { createPlaybackProgress } from "./playback-progress.js";
+import { mountTikTokGuest } from "./tiktok-guest.js";
+
 const apiPromises = new WeakMap();
 const audioByWindow = new WeakMap();
 const AUDIO_KEY = "hackertube.playerAudio";
+const TIKTOK_PLAYER_ERROR_TYPES = {
+  1001: "INVALID_VIDEO",
+  2001: "SERVER_ERROR",
+  3001: "PLAYBACK_ERROR",
+  3002: "AUTOPLAY_ERROR",
+};
+const TIKTOK_PLAYER_ERROR_MESSAGES = {
+  1001: "ролик не найден в embed",
+  2001: "TikTok не отдал данные ролика",
+  3001: "не удалось воспроизвести ролик",
+};
+
+function formatTikTokPlayerError(value) {
+  const code = Number.isInteger(value?.errorCode) ? value.errorCode : undefined;
+  const reportedType = typeof value?.errorType === "string" ? value.errorType : undefined;
+  const type = TIKTOK_PLAYER_ERROR_TYPES[code] ?? reportedType;
+  const detail = `${code ?? "unknown code"} ${type ?? "unknown error type"}`;
+
+  if (type === "AUTOPLAY_ERROR") {
+    return `TikTok: autoplay blocked (${detail}). Нажми Play, чтобы запустить ролик.`;
+  }
+
+  const message = TIKTOK_PLAYER_ERROR_MESSAGES[code] ?? "ошибка плеера";
+  return `TikTok: ${message} (${detail}).`;
+}
+
+export function mountTikTokPlayer(container, video, { onError, onWatched, desktop = false }) {
+  if (!/^[1-9]\d{0,19}$/.test(video.id)) {
+    onError("TikTok: некорректный ID ролика.");
+    return;
+  }
+  const origin = "https://www.tiktok.com";
+  const url = `${origin}/player/v1/${video.id}?autoplay=1&description=1`;
+  if (desktop) {
+    try {
+      const unmount = mountTikTokGuest(container, url, video.title, onError);
+      if (unmount) return unmount;
+    } catch {
+      onError("TikTok: не удалось подготовить встроенный просмотр Obsidian.");
+      return;
+    }
+  }
+  const window = container.ownerDocument.defaultView;
+  const frame = container.ownerDocument.createElement("iframe");
+  frame.src = url;
+  frame.title = video.title;
+  frame.allow = "autoplay; fullscreen";
+  frame.allowFullscreen = true;
+  frame.referrerPolicy = "strict-origin-when-cross-origin";
+
+  const progress = onWatched && createPlaybackProgress(onWatched);
+  let playing = false;
+
+  function handleMessage(event) {
+    if (event.source !== frame.contentWindow || event.origin !== origin ||
+        event.data?.["x-tiktok-player"] !== true) return;
+    if (event.data.type === "onPlayerError") {
+      playing = false;
+      progress?.reset();
+      onError(formatTikTokPlayerError(event.data.value));
+    } else if (event.data.type === "onStateChange") {
+      const next = event.data.value === 1;
+      if (next !== playing) progress?.reset();
+      playing = next;
+    } else if (playing && event.data.type === "onCurrentTime") {
+      const { currentTime, duration } = event.data.value ?? {};
+      progress?.sample(currentTime, duration, window.performance.now());
+    }
+  }
+
+  window.addEventListener("message", handleMessage);
+  container.replaceChildren(frame);
+  return () => {
+    window.removeEventListener("message", handleMessage);
+    frame.remove();
+  };
+}
 
 function getAudio(window) {
   if (audioByWindow.has(window)) return audioByWindow.get(window);
@@ -63,43 +143,15 @@ export function mountPlayer(container, video, { onWatched, onError }) {
   let disposed = false;
   let timer;
   let readyTimeout;
-  let previousTime;
-  let previousSample;
   let counted = false;
-  const played = [];
+  const progress = createPlaybackProgress(() => {
+    counted = true;
+    onWatched();
+    stopSampling();
+  });
 
   function sample() {
-    const duration = player.getDuration();
-    const time = player.getCurrentTime();
-    const now = window.performance.now();
-    const elapsed = (now - previousSample) / 1000;
-
-    // Ignore seeks and intervals when the WebView suspended the timer.
-    if (duration > 0 && elapsed < 2.5 && time > previousTime &&
-        time - previousTime <= elapsed + 0.3) {
-      const last = played.at(-1);
-      if (last && Math.abs(last[1] - previousTime) < 0.05) {
-        last[1] = time;
-      } else {
-        played.push([previousTime, time]);
-      }
-
-      const ranges = played.slice().sort((a, b) => a[0] - b[0]);
-      let covered = 0;
-      let end = 0;
-      for (const [start, stop] of ranges) {
-        covered += Math.max(0, stop - Math.max(start, end));
-        end = Math.max(end, stop);
-      }
-
-      if (!counted && covered >= duration * 0.8) {
-        counted = true;
-        onWatched();
-        stopSampling();
-      }
-    }
-    previousTime = time;
-    previousSample = now;
+    progress.sample(player.getCurrentTime(), player.getDuration(), window.performance.now());
   }
 
   function stopSampling() {
@@ -144,8 +196,8 @@ export function mountPlayer(container, video, { onWatched, onError }) {
           if (disposed) return;
           stopSampling();
           if (data === YT.PlayerState.PLAYING && !counted) {
-            previousTime = player.getCurrentTime();
-            previousSample = window.performance.now();
+            progress.reset();
+            sample();
             timer = window.setInterval(sample, 250);
           }
         },

@@ -1,9 +1,9 @@
 {
   "id": "hackertube",
   "name": "Hackertube",
-  "version": "0.2.1",
+  "version": "0.3.5",
   "minAppVersion": "1.7.2",
-  "description": "A local feed of handpicked YouTube Shorts.",
+  "description": "A shared feed of curated YouTube Shorts and TikTok videos with topic preferences.",
   "author": "niko",
   "isDesktopOnly": false
 }
