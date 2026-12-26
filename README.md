@@ -1,11 +1,19 @@
 # Hackertube
 
+A shared feed of curated YouTube Shorts and TikTok videos with topic preferences.
+
+## BRAT
+
+In Obsidian, enable [BRAT](https://github.com/TfTHacker/obsidian42-brat), choose **Add beta plugin**, enter `https://github.com/chupaniko/obsidian-hackertube` and select the latest release. Enable **Hackertube** in Community plugins.
+
+For manual installation, copy the assets from the [latest release](https://github.com/chupaniko/obsidian-hackertube/releases/latest) into `.obsidian/plugins/hackertube/`. Keep any existing data.json.
+
 Локальная лента YouTube Shorts и TikTok для Obsidian. Плагин читает `resources/hackertube/catalog.json` и сохраняет прогресс и реакции в хранилище. Для TikTok используется официальный встроенный плеер; карточки обеих платформ идут в одной очереди и используют общие веса тем.
 
 ## Пробная лента
 
 1. Собери плагин через `npm ci` и `npm run build`.
-2. Скопируй файлы из `dist/` в `.obsidian/plugins/hackertube/` внутри хранилища, а `demo/catalog.json` в `resources/hackertube/catalog.json` рядом с заметками.
+2. Скопируй файлы из `dist/` в `.obsidian/plugins/hackertube/` внутри хранилища, а при отсутствии личного каталога `demo/catalog.json` в `resources/hackertube/catalog.json` рядом с заметками.
 3. В Obsidian открой «Сторонние плагины», включи **Hackertube** и запусти команду **Hackertube: Открыть ленту**.
 4. Свайпай по боковой полосе или под видео. Внутри плеера жесты обрабатывает YouTube. Когда лента в фокусе, клавиши вверх и вниз переключают карточки на компьютере.
 
@@ -34,3 +42,13 @@ Subscribe в меню Reaction сохраняет канал в `subscribedChann
 `scripts/tiktok_suggestions.py` хранит очередь в `~/.codex/hackertube/tiktok-suggestions.sqlite`; `ingest` принимает JSON-массив найденных или проверенных роликов из файла либо stdin, `list` показывает состояние очереди, `export` формирует запрос куратору из проверенных и ещё не импортированных URL. Внести найденные ссылки: `python3 scripts/tiktok_suggestions.py ingest candidates.json`. Посмотреть ожидание: `python3 scripts/tiktok_suggestions.py list --status pending`. Подготовить проверенную выборку: `python3 scripts/tiktok_suggestions.py export --catalog '/path/to/vault/resources/hackertube/catalog.json'`.
 
 Для допуска нужны подтверждение английской речи (аудио или синхронные субтитры), подтверждение нужного значения, подтверждённое воспроизведение, `wordAt` внутри `durationSeconds` (не более 180 секунд), название и автор. Метаданные сами по себе не подтверждают воспроизведение. `scripts/update_catalog.py` планирует или сливает проверенные записи: `python3 scripts/update_catalog.py --help`; предложка также поддерживает `--help`. Импорт сохраняет существующую историю, даты повторения и архивный статус. Общие требования и журнал: [OpenSpec](openspec/specs/) и [WAL](openspec/WAL.md).
+
+## Development and releases
+
+Use Node.js 22. Run `npm ci`, `npm run build` and `npm test`. For local deployment set `OBSIDIAN_VAULT` to the vault path, run `npm run deploy:local` and reload the plugin.
+
+Update manifest.json, versions.json, package.json, package-lock.json and CHANGELOG.md together. Push a tag matching the version (for example `0.3.6`) without a v prefix. GitHub Actions builds and publishes the release assets.
+
+[MIT License](LICENSE)
+
+For the TikTok queue set OBSIDIAN_VAULT or put the vault path on one line in the ignored .vault-path file. Otherwise the script uses the current directory.

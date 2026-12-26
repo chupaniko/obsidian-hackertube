@@ -4,6 +4,7 @@
   "version": "0.3.6",
   "minAppVersion": "1.7.2",
   "description": "A shared feed of curated YouTube Shorts and TikTok videos with topic preferences.",
-  "author": "niko",
-  "isDesktopOnly": false
+  "author": "chupaniko",
+  "isDesktopOnly": false,
+  "authorUrl": "https://github.com/chupaniko"
 }
