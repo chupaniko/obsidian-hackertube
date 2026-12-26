@@ -1,3 +1,5 @@
+import type { Video } from "./catalog.js";
+type Preferences = ReturnType<typeof import("./reactions.js").rankingPreferences>;
 const SLOT_ORDER = ["due", "due", "fresh", "due", "rotation"];
 const LOOKAHEAD = 8;
 const WEIGHTED_CANDIDATES = 4;
@@ -11,7 +13,7 @@ function randomAt(seed, step) {
   return ((value ^ (value >>> 14)) >>> 0) / 0x100000000;
 }
 
-function wordKey(video) {
+function wordKey(video: Video) {
   return (typeof video.word === "string"
     ? video.word.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").trim().replace(/\s+/g, " ")
     : "") || video.url;
@@ -77,7 +79,7 @@ function indexRound(videos, today, preferences, seed) {
   };
 }
 
-export function createRotation(initialVideos, getNow = () => new Date(), preferences, {
+export function createRotation(initialVideos: Video[], getNow = () => new Date(), preferences: Preferences | undefined, {
   seed = Math.floor(Math.random() * 0x100000000), recentlyShown = [],
 } = {}) {
   const played = new Set();
@@ -160,7 +162,7 @@ export function createRotation(initialVideos, getNow = () => new Date(), prefere
       step++;
     },
 
-    setPreferences(updated) {
+    setPreferences(updated: Preferences) {
       preferences = updated;
       buckets = undefined;
     },
@@ -169,12 +171,12 @@ export function createRotation(initialVideos, getNow = () => new Date(), prefere
       return preferences?.isBlocked(videos.get(video.url) ?? video) ?? false;
     },
 
-    isAvailable(video) {
+    isAvailable(video: Video) {
       const current = videos.get(video.url);
       return !!current && !current.archived && !preferences?.isBlocked(current);
     },
 
-    replace(latest) {
+    replace(latest: Video[]) {
       videos = new Map(latest.map((video) => {
         const existing = videos.get(video.url);
         if (!existing) return [video.url, video];

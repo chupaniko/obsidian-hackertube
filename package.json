@@ -1,13 +1,17 @@
 {
   "name": "hackertube",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --platform=browser --format=cjs --target=es2020 --external:obsidian --outfile=dist/main.js && cp manifest.json styles.css dist/",
-    "test": "node --test"
+    "build": "tsc && esbuild src/main.ts --bundle --platform=browser --format=cjs --target=es2020 --external:obsidian --outfile=dist/main.js && cp manifest.json styles.css dist/",
+    "test": "node --import tsx --test"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "@types/node": "^22.20.8",
+    "esbuild": "0.28.2",
+    "obsidian": "^1.16.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
   }
 }

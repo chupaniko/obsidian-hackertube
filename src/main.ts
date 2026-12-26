@@ -10,6 +10,7 @@ import { applyReaction, parseReactions, rankingPreferences, reactionInfo, REACTI
 const VIEW_TYPE = "hackertube-feed";
 
 class HackertubeView extends ItemView {
+  private unmount?: () => void;
   getViewType() { return VIEW_TYPE; }
   getDisplayText() { return "Hackertube"; }
   getIcon() { return "film"; }
@@ -47,14 +48,15 @@ class HackertubeView extends ItemView {
 
       let reactions = parseReactions();
       let reactionRead = 0;
-      let feed;
+      let feed: ReturnType<typeof mountFeed>;
       const prefError = root.ownerDocument.createElement("p");
       prefError.className = "ht-empty";
       async function refreshReactions() {
         const version = ++reactionRead;
         try {
           const file = vault.getAbstractFileByPath(REACTIONS_PATH);
-          const next = parseReactions(file ? await vault.read(file) : "{}");
+          if (file && !(file instanceof TFile)) throw new Error(REACTIONS_PATH);
+          const next = parseReactions(file instanceof TFile ? await vault.read(file) : "{}");
           if (version !== reactionRead || !root.isConnected) return;
           reactions = next;
           rotation.setPreferences(rankingPreferences(next));
@@ -77,6 +79,7 @@ class HackertubeView extends ItemView {
             if (!file) throw err;
           }
         }
+        if (!(file instanceof TFile)) throw new Error(REACTIONS_PATH);
         await vault.process(file, (contents) => {
           const next = parseReactions(contents);
           applyReaction(next, video, kind, plots);
@@ -87,7 +90,7 @@ class HackertubeView extends ItemView {
       const watchReactions = file => {
         if (file.path === REACTIONS_PATH) void refreshReactions();
       };
-      const prefWatchers = ["create", "modify", "delete"].map(event => vault.on(event, watchReactions));
+      const prefWatchers = [vault.on("create", watchReactions), vault.on("modify", watchReactions), vault.on("delete", watchReactions)];
       prefWatchers.push(vault.on("rename", (file, oldPath) => {
         if (oldPath === REACTIONS_PATH || file.path === REACTIONS_PATH) void refreshReactions();
       }));
@@ -113,7 +116,7 @@ class HackertubeView extends ItemView {
       error.className = "ht-empty";
       let readVersion = 0;
       const watcher = vault.on("modify", async (file) => {
-        if (file.path !== CATALOG_PATH) return;
+        if (!(file instanceof TFile) || file.path !== CATALOG_PATH) return;
         const version = ++readVersion;
         try {
           const latest = await vault.read(file);
@@ -218,8 +221,8 @@ export default class HackertubePlugin extends Plugin {
     const leaf = existing ?? workspace.getLeaf("tab");
     if (!existing) await leaf.setViewState({ type: VIEW_TYPE, active: true });
     await workspace.revealLeaf(leaf);
-    if (Platform.isDesktopApp) {
-      leaf.view.contentEl.querySelector(".ht-feed")?.focus({ preventScroll: true });
+    if (Platform.isDesktopApp && leaf.view instanceof ItemView) {
+      leaf.view.contentEl.querySelector<HTMLElement>(".ht-feed")?.focus({ preventScroll: true });
     }
   }
 }

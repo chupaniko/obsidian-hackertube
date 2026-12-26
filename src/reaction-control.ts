@@ -52,7 +52,7 @@ export function createReactionControl({ create, video, getReaction, onReaction, 
     dislike.disabled = submit.disabled = pending > 0;
   }
 
-  async function react(kind, plots) {
+  async function react(kind: string, plots?: string[]) {
     if (pending && (kind !== "like" || !repeatingLike)) return;
     repeatingLike = kind === "like" && !dialog.open;
     pending++;

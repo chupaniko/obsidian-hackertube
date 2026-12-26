@@ -1,3 +1,8 @@
+interface PlayerOptions {
+  onError: (message: string) => void;
+  onWatched?: () => void;
+  desktop?: boolean;
+}
 import { createPlaybackProgress } from "./playback-progress.js";
 import { mountTikTokGuest } from "./tiktok-guest.js";
 
@@ -30,7 +35,7 @@ function formatTikTokPlayerError(value) {
   return `TikTok: ${message} (${detail}).`;
 }
 
-export function mountTikTokPlayer(container, video, { onError, onWatched, desktop = false }) {
+export function mountTikTokPlayer(container, video, { onError, onWatched, desktop = false }: PlayerOptions) {
   if (!/^[1-9]\d{0,19}$/.test(video.id)) {
     onError("TikTok: некорректный ID ролика.");
     return;
@@ -135,7 +140,7 @@ function getYouTubeAPI(window) {
   return promise;
 }
 
-export function mountPlayer(container, video, { onWatched, onError }) {
+export function mountPlayer(container, video, { onWatched, onError }: PlayerOptions) {
   const window = container.ownerDocument.defaultView;
   const audio = getAudio(window);
   let player;

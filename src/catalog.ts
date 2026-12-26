@@ -1,10 +1,29 @@
+export interface VideoSource {
+  provider: "youtube" | "tiktok";
+  id: string;
+  url: string;
+}
+
+export interface Video {
+  url: string;
+  title: string;
+  archived: boolean;
+  viewCount: number;
+  lastViewedAt: string | null;
+  word?: string;
+  srDue?: string;
+  channel?: string;
+  plots?: string[];
+  [field: string]: unknown;
+}
+
 export const CATALOG_PATH = "resources/hackertube/catalog.json";
 
 const ARCHIVE_AFTER = 5;
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"]);
 const TIKTOK_HOSTS = new Set(["tiktok.com", "www.tiktok.com"]);
 
-export function parseVideoUrl(address) {
+export function parseVideoUrl(address: string): VideoSource | null {
   let url;
   try {
     url = new URL(address);
@@ -32,11 +51,11 @@ export function parseVideoUrl(address) {
   return { provider: "youtube", id, url: `https://www.youtube.com/shorts/${id}` };
 }
 
-export function parseCatalog(text) {
+export function parseCatalog(text: string): Video[] {
   const rows = JSON.parse(text);
   if (!Array.isArray(rows)) throw new Error("Каталог должен быть массивом.");
 
-  const videos = new Map();
+  const videos = new Map<string, Video>();
   for (const row of rows) {
     const source = parseVideoUrl(row?.url);
     if (!source || typeof row.title !== "string") {
@@ -58,19 +77,19 @@ export function parseCatalog(text) {
   return [...videos.values()];
 }
 
-function findVideo(videos, url) {
+function findVideo(videos: Video[], url: string) {
   const video = videos.find((row) => row.url === url);
   if (!video) throw new Error("Ролик больше не найден в каталоге.");
   return video;
 }
 
-export function archiveVideo(videos, url) {
+export function archiveVideo(videos: Video[], url: string) {
   const video = findVideo(videos, url);
   video.archived = true;
   return video;
 }
 
-export function recordView(videos, url, now = new Date()) {
+export function recordView(videos: Video[], url: string, now = new Date()) {
   const video = findVideo(videos, url);
   if (video.archived) return video;
 

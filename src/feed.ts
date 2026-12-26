@@ -15,7 +15,7 @@ export function mountFeed(root, rotation, {
 }) {
   const document = root.ownerDocument;
   const window = document.defaultView;
-  const create = (tag, className, text) => {
+  const create = (tag, className, text?: string) => {
     const element = document.createElement(tag);
     if (className) element.className = className;
     if (text) element.textContent = text;

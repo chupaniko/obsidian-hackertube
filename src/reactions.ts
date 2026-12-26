@@ -1,3 +1,15 @@
+import type { Video } from "./catalog.js";
+type Counts = Record<string, number>;
+export interface Reactions {
+  likes: Counts;
+  likedPlots: Counts;
+  dislikedPlots: Counts;
+  dislikes: Record<string, string[]>;
+  customPlots: Record<string, string[]>;
+  likeContributions: Record<string, Counts>;
+  blockedChannels: string[];
+  subscribedChannels: Record<string, string>;
+}
 import { parseVideoUrl } from "./catalog.js";
 import stopwords from "./plot-stopwords.json" with { type: "json" };
 
@@ -5,15 +17,15 @@ export const REACTIONS_PATH = "resources/hackertube/reactions.json";
 export const LIKE_LIMIT = 10;
 const exclude = new Set(stopwords);
 
-function normalize(value) {
+function normalize(value: string) {
   return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
 }
 
-function uniquePlots(values) {
+function uniquePlots(values: string[]) {
   return [...new Set(values.filter(v => typeof v === "string").map(normalize).filter(Boolean))];
 }
 
-export function plotsFor(video) {
+export function plotsFor(video: Video) {
   const explicit = Array.isArray(video.plots) ? uniquePlots(video.plots) : [];
   if (explicit.length) return explicit;
   const tokens = normalize((video.title || "").split("|")[0]).match(/[a-z0-9]+/g) || [];
@@ -42,7 +54,7 @@ function mapOf(value, valid) {
   return Object.assign(Object.create(null), value);
 }
 
-export function parseReactions(text = "{}") {
+export function parseReactions(text = "{}"): Reactions {
   const obj = JSON.parse(text);
   if (!isMap(obj)) throw new Error("reactions.json должен содержать объект.");
   const has = (key) => Object.hasOwn(obj, key);
@@ -61,12 +73,12 @@ export function parseReactions(text = "{}") {
   result.subscribedChannels = Object.create(null);
   for (const [channel, url] of Object.entries(mapOf(has("subscribedChannels") ? obj.subscribedChannels : {},
     value => typeof value === "string" && !!parseVideoUrl(value)))) {
-    result.subscribedChannels[normalize(channel)] = parseVideoUrl(url).url;
+    result.subscribedChannels[normalize(channel)] = parseVideoUrl(String(url)).url;
   }
   return result;
 }
 
-export function reactionInfo(state, video) {
+export function reactionInfo(state: Reactions, video: Video) {
   const key = videoKey(video);
   const channel = channelKey(video);
   return { likes: Math.min(state.likes[key] ?? 0, LIKE_LIMIT), plots: state.customPlots[key] ?? plotsFor(video),
@@ -81,7 +93,7 @@ function increment(table, key, change) {
   else delete table[key];
 }
 
-export function applyReaction(state, video, kind, suppliedPlots) {
+export function applyReaction(state: Reactions, video: Video, kind: string, suppliedPlots?: string[]) {
   if (kind === "block" || kind === "subscribe" || kind === "unsubscribe") {
     const channel = channelKey(video);
     if (!channel) throw new Error("У ролика не указан канал.");
@@ -96,7 +108,7 @@ export function applyReaction(state, video, kind, suppliedPlots) {
   }
   const key = videoKey(video);
   const currentPlots = state.customPlots[key] ?? plotsFor(video);
-  let contributions;
+  let contributions: Counts;
   if (kind === "like") {
     const likes = state.likes[key] ?? 0;
     contributions = state.likeContributions[key];
@@ -132,7 +144,7 @@ export function applyReaction(state, video, kind, suppliedPlots) {
   } else throw new Error("Неизвестная реакция.");
 }
 
-export function rankingPreferences(state) {
+export function rankingPreferences(state: Reactions) {
   const blocked = new Set(state.blockedChannels);
   const hasWeights = Object.keys(state.likedPlots).length || Object.keys(state.dislikedPlots).length;
   return {
