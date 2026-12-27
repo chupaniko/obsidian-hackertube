@@ -1,11 +1,14 @@
-import { Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
-import { archiveVideo, CATALOG_PATH, parseCatalog, parseVideoUrl, recordView } from "./catalog.js";
+import { PluginSettingTab, Setting } from "obsidian";
+import { Notice, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
+import { archiveVideo, parseCatalog, parseVideoUrl, recordView } from "./catalog.js";
 import { mountFeed } from "./feed.js";
 import { createShowHistory } from "./show-history.js";
 import { mountTikTokPlayer } from "./player.js";
 import { createRotation } from "./rotation.js";
 import { watchObsidianYouTube } from "./obsidian-youtube-progress.js";
-import { applyReaction, parseReactions, rankingPreferences, reactionInfo, REACTIONS_PATH } from "./reactions.js";
+import { applyReaction, parseReactions, rankingPreferences, reactionInfo } from "./reactions.js";
+
+import demoCatalog from "../demo/catalog.json";
 
 const VIEW_TYPE = "hackertube-feed";
 
@@ -15,7 +18,11 @@ class HackertubeView extends ItemView {
   getDisplayText() { return "Hackertube"; }
   getIcon() { return "film"; }
 
+  constructor(leaf: import("obsidian").WorkspaceLeaf, private paths: Paths) { super(leaf); }
+
   async onOpen() {
+    const CATALOG_PATH = this.paths.folder + "/catalog.json";
+    const REACTIONS_PATH = this.paths.folder + "/reactions.json";
     this.contentEl.addClass("ht-root");
     if (Platform.isIosApp) this.contentEl.addClass("ht-ios");
     const root = this.contentEl.createDiv({ cls: "ht-mount" });
@@ -188,9 +195,81 @@ class HackertubeView extends ItemView {
   }
 }
 
+const defaults = {
+  "folder": "resources/hackertube"
+};
+type Paths = typeof defaults;
+function cleanPath(raw: string): string {
+  const value = raw.trim().replace(/\\/g, "/");
+  if (!value || /[:*?"<>|\x00-\x1f]/.test(value) || value.split("/").some(part => !part.trim() || part.startsWith("."))) {
+    throw Error("Use a vault-relative path without empty, hidden or parent segments.");
+  }
+  return value;
+}
+
+function pathSettings(owner: Plugin, current: Paths, apply: (next: Paths) => Promise<void>) {
+  return new class extends PluginSettingTab {
+    display() {
+      const el = this.containerEl;
+      el.empty();
+      const draft = { ...current };
+      el.createEl("p", {text:"Paths are relative to the vault. Applying a path never moves or replaces existing files."});
+      new Setting(el).setName("Catalog and reactions folder").setDesc("Contains catalog.json and reactions.json. Close the feed before applying.")
+        .addText(input => input.setValue(draft.folder).onChange(value => { draft.folder = value; }));
+      new Setting(el).addButton(button => button.setButtonText("Apply").setCta().onClick(async () => {
+        button.setDisabled(true);
+        try {
+          for (const key of Object.keys(draft) as (keyof Paths)[]) draft[key] = cleanPath(draft[key]);
+          await apply(draft);
+          Object.assign(current, draft);
+          this.display();
+          new Notice("Settings saved");
+        } catch (error) { new Notice(String(error)); }
+        finally { button.setDisabled(false); }
+      }));
+    }
+  }(owner.app, owner);
+}
+
 export default class HackertubePlugin extends Plugin {
-  onload() {
-    this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf));
+  private paths = {...defaults};
+
+  private async prepareCatalog() {
+    const { vault } = this.app;
+    const state = (await this.loadData()) ?? {};
+    const CATALOG_PATH = this.paths.folder + "/catalog.json";
+    if (state.initializedFolders?.includes(this.paths.folder)) return;
+    if (!vault.getAbstractFileByPath(CATALOG_PATH) && !await vault.adapter.exists(CATALOG_PATH)
+        && !await vault.adapter.exists(this.paths.folder + "/reactions.json")) {
+      let folder = "";
+      for (const part of this.paths.folder.split("/")) {
+        folder = folder ? folder + "/" + part : part;
+        if (!await vault.adapter.exists(folder)) await vault.createFolder(folder);
+      }
+      // Vault.create refuses to replace an existing file, even during concurrent setup.
+      await vault.create(CATALOG_PATH, JSON.stringify(demoCatalog, null, 2) + "\n");
+    }
+    await this.saveData({ ...state, initializedFolders: [...(state.initializedFolders ?? []), this.paths.folder] });
+  }
+
+  async onload() {
+    this.paths = {...defaults, ...(await this.loadData())?.paths};
+    this.addSettingTab(pathSettings(this, this.paths, async next => {
+      if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) throw Error("Close Hackertube tabs first.");
+      const previous = this.paths.folder;
+      this.paths.folder = next.folder;
+      try {
+        await this.prepareCatalog();
+        await this.saveData({...await this.loadData(), paths: next});
+      } catch (error) { this.paths.folder = previous; throw error; }
+    }));
+    try {
+      await this.prepareCatalog();
+    } catch (error) {
+      console.error("Hackertube catalog setup failed", error);
+      new Notice("Hackertube: could not initialize " + this.paths.folder);
+    }
+    this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf, this.paths));
     this.addRibbonIcon("film", "HackerTube", () => this.openFeed());
     this.addCommand({ id: "open-feed", name: "Открыть ленту", callback: () => this.openFeed() });
     this.registerMarkdownCodeBlockProcessor("hackertube-tiktok", (source, element, context) => {
