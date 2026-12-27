@@ -1,4 +1,4 @@
-import { appendBatch, repository, syncBatches } from "./sync.js";
+import { mergeCatalog, repository } from "./sync.js";
 import { PluginSettingTab, Setting, requestUrl, SecretComponent } from "obsidian";
 import { Menu, Notice, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
 import { archiveVideo, readCatalog, parseVideoUrl, recordView } from "./catalog.js";
@@ -258,7 +258,7 @@ function pathSettings(owner: Plugin, current: Paths, apply: (next: Paths) => Pro
       new Setting(el).setName("Catalog and reactions folder").setDesc("Contains catalog.json and reactions.json. Close the feed before applying.")
         .addText(input => input.setValue(draft.folder).onChange(value => { draft.folder = value; }));
       new Setting(el).setName("GitHub repository")
-        .setDesc("Optional. Import new files from batches/ at startup. Leave blank to disable.")
+        .setDesc("Optional. Import missing videos from catalog.json at startup. Leave blank to disable.")
         .addText(input => input.setPlaceholder("owner/repo").setValue(draft.repository)
           .onChange(value => { draft.repository = value; }));
       if (owner.app.secretStorage && SecretComponent) {
@@ -304,26 +304,23 @@ export default class HackertubePlugin extends Plugin {
       const path = folder + "/catalog.json";
       const file = vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) throw Error("Не найден " + path);
-      const key = "hackertube:batches:" + JSON.stringify([repo, path]);
-      const seen = new Set<string>(this.app.loadLocalStorage?.(key) ?? []);
-      const count = await syncBatches(repo, async (url, raw) => {
-        if (this.stopped) throw Error("Импорт остановлен.");
-        const headers = { Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json" };
-        if (token) headers["Authorization"] = "Bearer " + token;
-        const response = await requestUrl({ url, headers, throw: false });
-        if (response.status !== 200) throw Error("GitHub HTTP " + response.status + ". Проверьте адрес и доступ.");
-        return JSON.parse(response.text);
-      }, seen, async batch => {
-        if (this.stopped || file.path !== path) throw Error("Импорт остановлен.");
-        if (!appendBatch(await vault.read(file), batch).added) return 0;
-        let added = 0;
+      const url = "https://api.github.com/repos/" + repository(repo) + "/contents/catalog.json";
+      const headers: Record<string, string> = { Accept: "application/vnd.github.raw+json" };
+      if (token) headers.Authorization = "Bearer " + token;
+      const response = await requestUrl({ url, headers, throw: false });
+      if (response.status !== 200) throw Error("GitHub HTTP " + response.status + ". Проверьте catalog.json и доступ.");
+      const remote = readCatalog(response.text);
+      const snapshot = await vault.read(file);
+      if (this.stopped || file.path !== path) return;
+      const preview = mergeCatalog(snapshot, remote);
+      let count = 0;
+      if (preview.added) {
         await vault.process(file, text => {
-          const result = appendBatch(text, batch);
-          added = result.added;
+          const result = text === snapshot ? preview : mergeCatalog(text, remote);
+          count = result.added;
           return result.text;
         });
-        return added;
-      }, () => this.app.saveLocalStorage?.(key, [...seen]));
+      }
       if (manual || count) new Notice("Hackertube · Добавлено из GitHub: " + count);
     } catch (error) {
       if (!this.stopped) new Notice("Hackertube · " + error.message);

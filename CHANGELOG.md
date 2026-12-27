@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+GitHub imports now use a single catalog.json at the repository root. Move old batches into this catalog before upgrading. Existing local entries keep their history and feed assignments.
+
 ## 0.6.0
 
 Optional GitHub batch imports on startup and by command, with device-local checkpoints and support for private sources via Obsidian secrets.

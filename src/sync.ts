@@ -7,66 +7,42 @@ export function repository(value: string) {
   return name;
 }
 
-class InvalidBatch extends Error {}
-
 function identity(url: string) {
   const source = parseVideoUrl(url);
-  if (!source) throw new InvalidBatch("Некорректная ссылка в подборке.");
+  if (!source) throw Error("Некорректная ссылка в каталоге.");
   return source.provider + ":" + source.id;
 }
 
-export function appendBatch(text: string, batch: unknown) {
-  if (!Array.isArray(batch) || !batch.length || batch.length > 500) throw new InvalidBatch("Некорректный размер подборки.");
-  const doc = readCatalog(text);
+export function mergeCatalog(text: string, remote: ReturnType<typeof readCatalog>) {
+  const local = readCatalog(text);
   const data = JSON.parse(text);
   const rows = Array.isArray(data) ? data : data.catalog;
-  const seen = new Set(doc.videos.map(v => identity(v.url)));
+  const seen = new Set(local.videos.map(v => identity(v.url)));
+  const names = new Map(remote.feeds.map(f => [f.id, f.name]));
+  const ids = new Map(local.feeds.map(f => [f.name, f.id]));
   let added = 0;
-  for (const item of batch) {
-    const key = identity(item?.url);
+  for (const video of remote.videos) {
+    const key = identity(video.url);
     if (seen.has(key)) continue;
-    const {title, channel, word, wordAt, durationSeconds, feed} = item;
-    if (typeof title !== "string" || !title.trim() || typeof channel !== "string" || !channel.trim() ||
-        !["vocab", "entertainment"].includes(feed) ||
-        (feed === "vocab" && !word) ||
-        (word !== undefined && (typeof word !== "string" || !word.trim())) ||
-        !Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 180 ||
-        (wordAt !== undefined && (!Number.isFinite(wordAt) || wordAt < 0 || wordAt >= durationSeconds)))
-      throw new InvalidBatch("Некорректные поля ролика " + key);
-    const feedCategory = ["main", feed].map(name => {
-      const match = doc.feeds.find(f => f.name === name);
-      if (!match) throw Error("Нет ленты " + name);
-      return match.id;
+    const {url, title, channel, word, wordAt, durationSeconds, plots} = video;
+    if ([channel, word].some(v => v !== undefined && typeof v !== "string") ||
+        (plots !== undefined && (!Array.isArray(plots) || plots.some(t => typeof t !== "string"))) ||
+        (durationSeconds !== undefined && (typeof durationSeconds !== "number" ||
+          !Number.isFinite(durationSeconds) || durationSeconds <= 0)) ||
+        (wordAt !== undefined && (typeof wordAt !== "number" || !Number.isFinite(wordAt) ||
+          wordAt < 0 || (typeof durationSeconds === "number" && wordAt >= durationSeconds)))) {
+      throw Error("Некорректные данные ролика " + key);
+    }
+    const feedCategory = video.feedCategory?.map(id => {
+      const name = names.get(id);
+      const localId = ids.get(name);
+      if (localId === undefined) throw Error("Не найдена лента " + (name ?? id));
+      return localId;
     });
-    rows.push({ url: parseVideoUrl(item.url).url, title, channel, word, wordAt, durationSeconds,
-      feedCategory, viewCount: 0, lastViewedAt: null, archived: false });
+    rows.push({ url, title, channel, word, wordAt, durationSeconds, plots, feedCategory,
+      viewCount: 0, lastViewedAt: null, archived: false });
     seen.add(key);
     added++;
   }
   return { text: added ? JSON.stringify(data, null, 2) + "\n" : text, added };
-}
-
-export async function syncBatches(repo: string, get: (url: string, raw: boolean) => Promise<any>,
-  seen: Set<string>, apply: (batch: unknown) => Promise<number>, checkpoint: () => void) {
-  const base = "https://api.github.com/repos/" + repository(repo) + "/git/";
-  const tree = await get(base + "trees/HEAD?recursive=1", false);
-  if (tree.truncated || !Array.isArray(tree.tree)) throw Error("Неполный список подборок.");
-  let count = 0;
-  const invalid: string[] = [];
-  for (const file of tree.tree) {
-    if (file.type !== "blob" || !/^batches\/[\w.-]+\.json$/.test(file.path) || seen.has(file.sha)) continue;
-    try {
-      if (!/^[a-f0-9]{40}$/.test(file.sha) || file.size > 2000000) throw new InvalidBatch(file.path);
-      const batch = await get(base + "blobs/" + file.sha, true);
-      count += await apply(batch);
-    } catch (error) {
-      if (!(error instanceof SyntaxError) && !(error instanceof InvalidBatch)) throw error;
-      invalid.push(file.path);
-      continue;
-    }
-    seen.add(file.sha);
-    checkpoint();
-  }
-  if (invalid.length) throw Error("Добавлено: " + count + ". Ошибка в " + invalid.join(", "));
-  return count;
 }

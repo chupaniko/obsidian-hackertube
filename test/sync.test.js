@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendBatch, repository, syncBatches } from "../src/sync.js";
+import { mergeCatalog, repository } from "../src/sync.js";
+import { readCatalog } from "../src/catalog.js";
 
 const clip = { url: "https://youtu.be/12345678901", title: "Test", channel: "Test",
-  word: "test", durationSeconds: 30, wordAt: 2, feed: "entertainment" };
-const blob = id => ({path: "batches/" + id + ".json", type: "blob", sha: id.repeat(40), size: 400});
+  word: "test", durationSeconds: 30, wordAt: 2, feedCategory: [1,3] };
+const source = rows => readCatalog(JSON.stringify(rows));
 
 test("sources are optional and limited to GitHub owner/repo", () => {
   assert.equal(repository(" "), "");
@@ -17,40 +18,31 @@ test("append only, preserve archive and map to local feed IDs", () => {
   const prior = {...clip, url:"https://www.youtube.com/shorts/12345678901", archived:true,
     lastViewedAt:"2026-01-02", viewCount:9, srDue:"2026-02-01"};
   const doc = {catalog:[prior], custom:1, feedList:[{name:"main",id:9},{name:"vocab",id:4},{name:"entertainment",id:7}]};
-  const next = {...clip, url:"https://www.tiktok.com/@one/video/1234", archived:true, viewCount:10};
-  const out = appendBatch(JSON.stringify(doc),[clip,next,{...next,url:"https://www.tiktok.com/@two/video/1234"}]);
+  const next = {...clip, url:"https://www.tiktok.com/@one/video/12345678901", archived:true, viewCount:10,
+    srDue:"2026-02-01",lastViewedAt:"2026-01-02",reactions:{},plots:["comedy"]};
+  const remote = source([clip,next,{...next,url:"https://www.tiktok.com/@two/video/12345678901"}]);
+  const out = mergeCatalog(JSON.stringify(doc),remote);
   assert.equal(out.added,1);
   const updated = JSON.parse(out.text);
   assert.deepEqual(updated.catalog[0],prior);
   assert.equal(updated.custom,1);
-  assert.deepEqual(updated.catalog[1].feedCategory,[9,7]);
-  assert.equal(updated.catalog[1].viewCount,0);
-  assert.equal(updated.catalog[1].archived,false);
-  assert.equal(appendBatch(out.text,[next]).text,out.text);
-  assert.deepEqual(JSON.parse(appendBatch("[]",[{...clip,feed:"vocab"}]).text)[0].feedCategory,[1,2]);
+  assert.deepEqual(updated.catalog[1],{...clip,url:next.url,plots:["comedy"],feedCategory:[9,7],
+    viewCount:0,lastViewedAt:null,archived:false});
+  assert.equal(mergeCatalog(out.text,remote).text,out.text);
 });
 
-test("invalid batches cannot partially apply or block later files and retry next time", async () => {
-  const seen = new Set(), reads = [];
-  let failed = true, saved = 0;
-  const get = async (url,raw) => {
-    assert.ok(url.startsWith("https://api.github.com/repos/a/b/git/"));
-    if (!raw) return {tree:[blob("a"),blob("b"),{...blob("c"),path:"other/file.json"}]};
-    reads.push(url.at(-1));
-    return failed && url.endsWith("a") ? [clip,{url:"invalid"}] : [clip];
-  };
-  const run = () => syncBatches("a/b",get,seen,async batch => appendBatch("[]", batch).added,() => saved++);
-  await assert.rejects(run,/batches\/a.json/);
-  assert.equal(saved,1);
-  failed = false;
-  assert.equal(await run(),1);
-  assert.equal(await run(),0);
-  assert.deepEqual(reads,["a","b","a"]);
+test("complete catalog supports more than 500 rows and restores missing IDs", () => {
+  const remote = readCatalog(JSON.stringify({feedList:source([]).feeds,
+    catalog:Array.from({length:501},(_,i)=>({...clip,url:"https://youtu.be/"+String(i).padStart(11,"0")}))}));
+  const first = mergeCatalog("[]",remote);
+  assert.equal(first.added,501);
+  const rows = JSON.parse(first.text);
+  rows.pop();
+  assert.equal(mergeCatalog(JSON.stringify(rows),remote).added,1);
+  assert.equal(mergeCatalog(first.text,source([])).text,first.text);
 });
 
-test("failed writes leave the batch pending", async () => {
-  const seen = new Set();
-  await assert.rejects(syncBatches("a/b",async (_,raw) => raw?[clip]:{tree:[blob("a")]},seen,
-    async () => {throw Error("disk");},()=>assert.fail()),/disk/);
-  assert.equal(seen.size,0);
+test("malformed remote metadata and unknown feeds fail before writing", () => {
+  for (const bad of [{wordAt:-1},{feedCategory:[99]},{plots:[{}]}])
+    assert.throws(()=>mergeCatalog("[]",source([{...clip,...bad}])));
 });
