@@ -1,6 +1,6 @@
 import { PluginSettingTab, Setting } from "obsidian";
-import { Notice, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
-import { archiveVideo, parseCatalog, parseVideoUrl, recordView } from "./catalog.js";
+import { Menu, Notice, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
+import { archiveVideo, readCatalog, parseVideoUrl, recordView } from "./catalog.js";
 import { mountFeed } from "./feed.js";
 import { createShowHistory } from "./show-history.js";
 import { mountTikTokPlayer } from "./player.js";
@@ -18,7 +18,7 @@ class HackertubeView extends ItemView {
   getDisplayText() { return "Hackertube"; }
   getIcon() { return "film"; }
 
-  constructor(leaf: import("obsidian").WorkspaceLeaf, private paths: Paths) { super(leaf); }
+  constructor(leaf: import("obsidian").WorkspaceLeaf, private paths: Paths, private owner: Plugin) { super(leaf); }
 
   async onOpen() {
     const CATALOG_PATH = this.paths.folder + "/catalog.json";
@@ -33,22 +33,59 @@ class HackertubeView extends ItemView {
       if (!(catalog instanceof TFile)) throw new Error(`Нужен файл ${CATALOG_PATH}.`);
       let catalogText = await vault.read(catalog);
       const showHistory = createShowHistory(root.ownerDocument.defaultView, vault.getName());
-      const rotation = createRotation(parseCatalog(catalogText), undefined, undefined, {
+      let catalogDoc = readCatalog(catalogText);
+      const initial = catalogDoc.select((await this.owner.loadData())?.feedIds?.[CATALOG_PATH]);
+      let selectedId = initial.id;
+      const rotation = createRotation(initial.videos, undefined, undefined, {
         recentlyShown: showHistory.recentUrls,
       });
       if (!root.isConnected) return;
+      function replaceCatalog(next: typeof catalogDoc) {
+        catalogDoc = next;
+        const selection = catalogDoc.select(selectedId);
+        selectedId = selection.id;
+        rotation.replace(selection.videos);
+      }
+
+      const openFeeds = (button: HTMLElement, video?) => {
+        const menu = new Menu().setUseNativeMenu(false);
+        if (typeof video?.word === "string" && video.word.trim()) {
+          menu.addItem(item => item.setTitle(video.word.trim()).setDisabled(true));
+          menu.addSeparator();
+        }
+        for (const option of catalogDoc.feeds) {
+          menu.addItem(item => item.setTitle(option.name).setChecked(option.id === selectedId)
+            .onClick(async () => {
+              if (option.id === selectedId) return;
+              try {
+                const state = await this.owner.loadData();
+                await this.owner.saveData({ ...state, feedIds: { ...state?.feedIds, [CATALOG_PATH]: option.id } });
+                selectedId = option.id;
+                replaceCatalog(catalogDoc);
+                feed.reset();
+              } catch (error) {
+                new Notice("Не удалось переключить ленту: " + error.message);
+              }
+            }));
+        }
+        const rect = button.getBoundingClientRect();
+        menu.showAtPosition({ x: rect.left, y: rect.bottom }, button.ownerDocument);
+      };
+
       async function saveProgress(video, update) {
         const file = vault.getAbstractFileByPath(CATALOG_PATH);
         if (!(file instanceof TFile)) throw new Error(`Нужен файл ${CATALOG_PATH}.`);
         let entry;
-        let updatedCatalog;
+        let latest: typeof catalogDoc;
+        let refreshRotation = false;
         const written = await vault.process(file, (contents) => {
-          const latest = parseCatalog(contents);
-          entry = update(latest, video.url);
-          if (contents !== catalogText || update === archiveVideo) updatedCatalog = latest;
-          return JSON.stringify(latest, null, 2) + "\n";
+          latest = readCatalog(contents);
+          entry = update(latest.videos, video.url);
+          refreshRotation = contents !== catalogText || update === archiveVideo;
+          return latest.serialize();
         });
-        if (updatedCatalog) rotation.replace(updatedCatalog);
+        catalogDoc = latest;
+        if (refreshRotation) replaceCatalog(latest);
         catalogText = written;
         return entry;
       }
@@ -109,6 +146,7 @@ class HackertubeView extends ItemView {
       await refreshReactions();
       if (!root.isConnected || !this.unmount) return;
       feed = mountFeed(root, rotation, {
+        openFeeds,
         createPlayer: Platform.isIosApp ? this.mountObsidianPlayer.bind(this) : undefined,
         desktopTikTok: Platform.isDesktopApp,
         onShown: (video) => showHistory.record(video.url),
@@ -128,10 +166,10 @@ class HackertubeView extends ItemView {
         try {
           const latest = await vault.read(file);
           if (version !== readVersion || !root.isConnected || latest === catalogText) return;
-          rotation.replace(parseCatalog(latest));
+          replaceCatalog(readCatalog(latest));
           catalogText = latest;
           error.remove();
-          feed.refresh();
+          feed.refreshCatalog();
         } catch (issue) {
           if (version !== readVersion || !root.isConnected) return;
           error.textContent = issue.message;
@@ -269,7 +307,7 @@ export default class HackertubePlugin extends Plugin {
       console.error("Hackertube catalog setup failed", error);
       new Notice("Hackertube: could not initialize " + this.paths.folder);
     }
-    this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf, this.paths));
+    this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf, this.paths, this));
     this.addRibbonIcon("film", "HackerTube", () => this.openFeed());
     this.addCommand({ id: "open-feed", name: "Открыть ленту", callback: () => this.openFeed() });
     this.registerMarkdownCodeBlockProcessor("hackertube-tiktok", (source, element, context) => {

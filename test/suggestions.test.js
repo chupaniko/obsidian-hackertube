@@ -82,3 +82,44 @@ test("TikTok queue ranks suggestions, filters blocked handles and exports only r
   queue(["ingest"], [post("22", "beach", { playbackConfirmed: true })]);
   assert.deepEqual(queue(["export", "--catalog", catalog]).videos.map(row => row.url), [pending.url]);
 });
+
+test("mixed import preserves history and assigns each clip to main and one child", t => {
+  const dir = mkdtempSync(join(tmpdir(), "feeds-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, "catalog.json");
+  const old = {url:"https://youtu.be/12345678901", word:"old", archived:true, viewCount:9};
+  writeFileSync(path, JSON.stringify([old]));
+  const clip = {url:"https://youtu.be/abcdefghijk", title:"Scene", channel:"Studio", durationSeconds:15};
+  const request = {useFeeds:true, targets:[{word:"test"}], videos:[
+    {...clip, word:"test", wordAt:1},
+    {...clip, url:"https://youtu.be/abcdefghij2", feed:"entertainment", evidence:"audio", playbackConfirmed:true}
+  ]};
+  const args = ["--catalog",path,"--apply"];
+  command("update_catalog.py",args,request);
+  const {catalog,feedList} = JSON.parse(readFileSync(path));
+  assert.deepEqual(feedList.map(f=>f.name),["main","vocab","entertainment"]);
+  assert.deepEqual(catalog[0],{...old,feedCategory:[1,2]});
+  assert.deepEqual(catalog[1].feedCategory,[1,2]);
+  assert.deepEqual(catalog[2].feedCategory,[1,3]);
+  assert.ok(!("word" in catalog[2]));
+  assert.equal(command("update_catalog.py",args,request).written,false);
+  request.videos[1].playbackConfirmed = false;
+  command("update_catalog.py",args,request,1);
+});
+
+test("entertainment hints do not create targets or inherit due dates", t => {
+  const dir = mkdtempSync(join(tmpdir(), "hints-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, "catalog.json");
+  writeFileSync(path, "[]");
+  const clip = {url:"https://youtu.be/abcdefghijk", title:"Scene", channel:"Studio", durationSeconds:15,
+    feed:"entertainment", evidence:"captions", playbackConfirmed:true, word:"indifferent", wordAt:5};
+  const args = ["--catalog",path,"--apply"];
+  const result = command("update_catalog.py",args,{videos:[clip]});
+  assert.deepEqual(result.added[0].feedCategory,[1,3]);
+  assert.equal(result.added[0].word,clip.word);
+  assert.deepEqual(command("update_catalog.py",args,{}).coverage,[]);
+  const schedule = command("update_catalog.py",args,{targets:[{word:clip.word,srDue:"2026-12-27"}]});
+  assert.equal(schedule.scheduleUpdates,0);
+  assert.equal(schedule.coverage[0].active,0);
+});

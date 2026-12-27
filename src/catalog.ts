@@ -1,3 +1,5 @@
+import defaults from "./feeds.json";
+
 export interface VideoSource {
   provider: "youtube" | "tiktok";
   id: string;
@@ -11,6 +13,7 @@ export interface Video {
   viewCount: number;
   lastViewedAt: string | null;
   word?: string;
+  feedCategory?: number[];
   srDue?: string;
   channel?: string;
   plots?: string[];
@@ -52,7 +55,19 @@ export function parseVideoUrl(address: string): VideoSource | null {
 }
 
 export function parseCatalog(text: string): Video[] {
-  const rows = JSON.parse(text);
+  return readCatalog(text).videos;
+}
+
+export function readCatalog(text: string) {
+  const data = JSON.parse(text);
+  const legacy = Array.isArray(data);
+  const rows = legacy ? data : data?.catalog;
+  const feeds: typeof defaults = legacy ? defaults : data?.feedList;
+  if (!Array.isArray(feeds) || !feeds.length ||
+      feeds.some(f => !Number.isSafeInteger(f?.id) || typeof f.name !== "string" || !f.name.trim()) ||
+      new Set(feeds.map(f => f.id)).size !== feeds.length) {
+    throw new Error("Проверьте имена и уникальные идентификаторы в feedList.");
+  }
   if (!Array.isArray(rows)) throw new Error("Каталог должен быть массивом.");
 
   const videos = new Map<string, Video>();
@@ -62,6 +77,8 @@ export function parseCatalog(text: string): Video[] {
       throw new Error("Ролику в каталоге нужны ссылка YouTube или TikTok и название.");
     }
 
+    if (row.feedCategory !== undefined && (!Array.isArray(row.feedCategory) ||
+        !row.feedCategory.every(Number.isSafeInteger))) throw new Error("Проверьте feedCategory.");
     const { url } = source;
     const viewCount = row.viewCount ?? 0;
     const lastViewedAt = row.lastViewedAt ?? null;
@@ -74,7 +91,19 @@ export function parseCatalog(text: string): Video[] {
     const key = `${source.provider}:${source.id}`;
     if (!videos.has(key)) videos.set(key, { ...row, url, viewCount, lastViewedAt, archived });
   }
-  return [...videos.values()];
+  const all = [...videos.values()];
+  return {
+    feeds, videos: all,
+    select(id: number) {
+      const feed = feeds.find(f => f.id === id) ?? feeds.find(f => f.name === "main") ?? feeds[0];
+      const selected = feed.name === "main" ? all : all.filter(video => {
+        if (video.feedCategory) return video.feedCategory.includes(feed.id);
+        return feed.name === (typeof video.word === "string" && video.word.trim() ? "vocab" : "entertainment");
+      });
+      return { id: feed.id, videos: selected };
+    },
+    serialize: () => JSON.stringify(legacy ? all : { ...data, catalog: all }, null, 2) + "\n",
+  };
 }
 
 function findVideo(videos: Video[], url: string) {

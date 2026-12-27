@@ -175,36 +175,3 @@
 body.is-floating-nav:not(.is-hidden-nav):not(.is-tablet) .ht-ios .ht-footer {
   padding-bottom: calc(var(--navbar-height, 64px) + var(--navbar-bottom-offset, 0px) + 8px);
 }
-
-
-.ht-word-hint {
-  position: relative;
-  display: inline-flex;
-}
-
-.ht-word-tooltip {
-  position: absolute;
-  z-index: 1;
-  left: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  width: max-content;
-  max-width: min(12rem, calc(100vw - 10rem));
-  overflow-wrap: anywhere;
-  box-sizing: border-box;
-  border-radius: 6px;
-  padding: 5px 9px;
-  background: #38383f;
-  color: #fff;
-  font-size: .875rem;
-  visibility: hidden;
-}
-
-.ht-word-hint.is-open .ht-word-tooltip,
-.ht-word-button:focus-visible + .ht-word-tooltip {
-  visibility: visible;
-}
-
-@media (hover: hover) {
-  .ht-word-hint:hover .ht-word-tooltip { visibility: visible; }
-}

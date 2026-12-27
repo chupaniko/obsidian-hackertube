@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from update_catalog import (ReactionPreferences, canonical_url, is_archived, plot_tags,
+from update_catalog import (in_vocabulary, vocabulary_id, ReactionPreferences, canonical_url, is_archived, plot_tags,
                             validated_candidate, video_key, word_key)
 
 
@@ -79,10 +79,13 @@ def store_batch(db, rows):
 
 
 def curator_request(ranked, catalog, prefs):
+    vocab_id = vocabulary_id(catalog)
+    if isinstance(catalog, dict):
+        catalog = catalog.get("catalog")
     if not isinstance(catalog, list) or not all(isinstance(row, dict) for row in catalog):
         raise ValueError("Catalog must be an array of objects.")
     known = {video_key(row["url"]) for row in catalog}
-    counts = Counter(word_key(row["word"]) for row in catalog if row.get("word") and not is_archived(row))
+    counts = Counter(word_key(row["word"]) for row in catalog if row.get("word") and in_vocabulary(row, vocab_id) and not is_archived(row))
     verified = [(score, row) for score, row in ranked
                 if row["status"] == "verified" and video_key(row["url"]) not in known]
     verified.sort(key=lambda item: (counts[word_key(item[1]["word"])], item[1]["durationSeconds"] >= 60,

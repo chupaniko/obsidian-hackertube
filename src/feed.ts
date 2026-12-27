@@ -11,7 +11,7 @@ const viewedDate = new Intl.DateTimeFormat("en-GB", {
 });
 
 export function mountFeed(root, rotation, {
-  onWatched, onShown, onArchive, onReaction, getReaction, createPlayer = mountPlayer, desktopTikTok = false,
+  openFeeds, onWatched, onShown, onArchive, onReaction, getReaction, createPlayer = mountPlayer, desktopTikTok = false,
 }) {
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -41,7 +41,13 @@ export function mountFeed(root, rotation, {
   let playing;
   let viewportHeight;
   let disposed = false;
-  let cardId = 0;
+  function feedButton(video?) {
+    const button = create("button", "ht-word-button", "?");
+    button.setAttribute("aria-label", "Слово и выбор ленты");
+    button.addEventListener("click", () => openFeeds(button, video));
+    return button;
+  }
+  empty.append(" ", feedButton());
 
   function buildCard(entry) {
     const { video } = entry;
@@ -131,22 +137,7 @@ export function mountFeed(root, rotation, {
     archive.addEventListener("click", () => save(archive, onArchive, "Не удалось архивировать ролик."));
     actions.append(count, archive, status);
     if (reaction) actions.append(reaction.control);
-    const word = typeof video.word === "string" ? video.word.trim() : "";
-    if (word) {
-      const hint = create("span", "ht-word-hint");
-      const button = create("button", "ht-word-button", "?");
-      const tooltip = create("span", "ht-word-tooltip", word);
-      tooltip.id = `${label.id}-word-${++cardId}`;
-      tooltip.setAttribute("role", "tooltip");
-      button.setAttribute("aria-labelledby", tooltip.id);
-      button.addEventListener("click", () => hint.classList.toggle("is-open"));
-      button.addEventListener("blur", () => hint.classList.remove("is-open"));
-      button.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") button.blur();
-      });
-      hint.append(button, tooltip);
-      actions.append(hint);
-    }
+    actions.append(feedButton(video));
     footer.append(message, actions, stats);
     slide.append(gutterLeft, stage, gutterRight, footer);
     return { slide, source, playerHost, message, record, reaction, updateStats, updateMark };
@@ -321,7 +312,20 @@ export function mountFeed(root, rotation, {
   layout();
 
   return {
+    reset() {
+      window.clearTimeout(settleTimer);
+      stopPlayer();
+      history.length = 0;
+      cursor = -1;
+      preview = undefined;
+      layout();
+    },
     refresh: layout,
+    refreshCatalog() {
+      const current = history[cursor];
+      if (current && !rotation.isAvailable(current.video)) this.reset();
+      else layout();
+    },
     dispose() {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);

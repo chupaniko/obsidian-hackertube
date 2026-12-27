@@ -188,39 +188,57 @@ def is_archived(row):
 
 
 def validated_candidate(row, targets):
-    key = word_key(row.get("word"))
-    if key not in targets:
+    entertainment = row.get("feed") == "entertainment"
+    if entertainment and "word" in row:
+        word_key(row["word"])
+    if entertainment and "wordAt" in row and "word" not in row:
+        raise ValueError("wordAt requires a word.")
+    key = None if entertainment else word_key(row.get("word"))
+    if not entertainment and key not in targets:
         raise ValueError(f"Missing target for: {row['word']}")
     url = canonical_url(row.get("url"))
-    if urlsplit(url).hostname == "www.tiktok.com" and (
+    if (entertainment or urlsplit(url).hostname == "www.tiktok.com") and (
         row.get("evidence") not in ("audio", "captions") or
-        row.get("meaningConfirmed") is not True or row.get("playbackConfirmed") is not True
+        (not entertainment and row.get("meaningConfirmed") is not True) or row.get("playbackConfirmed") is not True
     ):
         raise ValueError(f"Missing verified speech, meaning or playback for {url}.")
     duration = row.get("durationSeconds")
     timestamp = row.get("wordAt")
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 180:
         raise ValueError(f"Invalid duration for {url}.")
-    if type(timestamp) not in (int, float) or not math.isfinite(timestamp) or not 0 <= timestamp < duration:
+    if "word" in row and (type(timestamp) not in (int, float) or not math.isfinite(timestamp) or not 0 <= timestamp < duration):
         raise ValueError(f"Invalid spoken timestamp for {url}.")
     for field in ("title", "channel"):
         if not isinstance(row.get(field), str) or not row[field].strip():
             raise ValueError(f"Missing {field} for {url}.")
+    hint = {}
+    if "word" in row:
+        hint = {"word": (row["word"] if entertainment else targets[key]["word"]).strip(),
+                "wordAt": timestamp}
     return key, {
         "url": url,
         "title": row["title"].strip(),
         "channel": row["channel"].strip(),
-        "word": targets[key]["word"].strip(),
+        **hint,
         "viewCount": 0,
         "lastViewedAt": None,
         "archived": False,
-        "wordAt": timestamp,
         "durationSeconds": duration,
         "plots": plot_tags(row),
     }
 
 
-def merge(catalog, request):
+def vocabulary_id(data):
+    if isinstance(data, dict):
+        return next((f["id"] for f in data["feedList"] if f["name"] == "vocab"), None)
+    return 2
+
+
+def in_vocabulary(row, vocab_id):
+    return "feedCategory" not in row or vocab_id in row["feedCategory"]
+
+
+def merge(catalog, request, vocab_id=2):
     raw_targets = request.get("targets", [])
     raw_videos = request.get("videos", [])
     if not isinstance(raw_targets, list) or not all(isinstance(row, dict) for row in raw_targets):
@@ -245,6 +263,8 @@ def merge(catalog, request):
     schedule_updates = 0
 
     for row in catalog:
+        if not in_vocabulary(row, vocab_id):
+            continue
         word = row.get("word")
         if not isinstance(word, str) or not word.strip():
             continue
@@ -275,7 +295,7 @@ def merge(catalog, request):
         if identity in known:
             skipped.append(url)
             continue
-        target = targets[key]
+        target = targets[key] if key else {}
         if "srDue" in target:
             candidate["srDue"] = target["srDue"]
         elif key in dates:
@@ -308,6 +328,25 @@ def merge(catalog, request):
     }
 
 
+def assign_feeds(data, rows, entertainment):
+    if isinstance(data, list):
+        defaults = Path(__file__).resolve().parents[1] / "src/feeds.json"
+        data = {"catalog": rows, "feedList": json.loads(defaults.read_bytes())}
+    feeds = data.get("feedList")
+    if not isinstance(feeds, list) or not all(isinstance(f, dict) and
+            isinstance(f.get("name"), str) and type(f.get("id")) is int for f in feeds):
+        raise ValueError("Invalid feedList.")
+    ids = {f["name"]: f["id"] for f in feeds}
+    if len(set(ids.values())) != len(feeds) or not {"main", "vocab", "entertainment"} <= ids.keys():
+        raise ValueError("Expected distinct main, vocab and entertainment feeds.")
+    for row in rows:
+        if "feedCategory" not in row:
+            word = row.get("word")
+            child = "vocab" if isinstance(word, str) and word.strip() and row["url"] not in entertainment else "entertainment"
+            row["feedCategory"] = [ids["main"], ids[child]]
+    return data
+
+
 def save_if_unchanged(path, original, catalog):
     mode = path.stat().st_mode & 0o777
     staged = None
@@ -333,16 +372,22 @@ def main():
     try:
         path = args.catalog.resolve()
         original = path.read_bytes()
-        catalog = json.loads(original)
+        data = json.loads(original)
+        catalog = data.get("catalog") if isinstance(data, dict) else data
         request = json.load(sys.stdin)
         if not isinstance(catalog, list) or not all(isinstance(row, dict) for row in catalog):
             raise ValueError("Catalog must be an array of objects.")
         if not isinstance(request, dict):
             raise ValueError("Input must be a JSON object.")
-        result = merge(catalog, request)
+        result = merge(catalog, request, vocabulary_id(data))
         changed = bool(result["added"] or result["scheduleUpdates"])
+        entertainment = {canonical_url(row["url"]) for row in request.get("videos", [])
+                         if row.get("feed") == "entertainment"}
+        if result["added"] and (isinstance(data, dict) or request.get("useFeeds") is True or entertainment):
+            added_urls = {row["url"] for row in result["added"]}
+            data = assign_feeds(data, catalog, entertainment & added_urls)
         if args.apply and changed:
-            save_if_unchanged(path, original, catalog)
+            save_if_unchanged(path, original, data)
         print(json.dumps({"written": args.apply and changed, **result}, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")
