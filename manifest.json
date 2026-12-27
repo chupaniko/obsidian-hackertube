@@ -1,7 +1,7 @@
 {
   "id": "hackertube",
   "name": "Hackertube",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "minAppVersion": "1.7.2",
   "description": "A shared feed of curated YouTube Shorts and TikTok videos with topic preferences.",
   "author": "chupaniko",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+
+Optional GitHub batch imports on startup and by command, with device-local checkpoints and support for private sources via Obsidian secrets.
+
 ## 0.5.0
 
 Choose a persistent feed from the word menu. Legacy catalogs remain readable.

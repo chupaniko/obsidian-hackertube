@@ -1,4 +1,5 @@
-import { PluginSettingTab, Setting } from "obsidian";
+import { appendBatch, repository, syncBatches } from "./sync.js";
+import { PluginSettingTab, Setting, requestUrl, SecretComponent } from "obsidian";
 import { Menu, Notice, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Platform, Plugin, TFile } from "obsidian";
 import { archiveVideo, readCatalog, parseVideoUrl, recordView } from "./catalog.js";
 import { mountFeed } from "./feed.js";
@@ -234,7 +235,9 @@ class HackertubeView extends ItemView {
 }
 
 const defaults = {
-  "folder": "resources/hackertube"
+  "folder": "resources/hackertube",
+  repository: "",
+  secret: ""
 };
 type Paths = typeof defaults;
 function cleanPath(raw: string): string {
@@ -254,10 +257,22 @@ function pathSettings(owner: Plugin, current: Paths, apply: (next: Paths) => Pro
       el.createEl("p", {text:"Paths are relative to the vault. Applying a path never moves or replaces existing files."});
       new Setting(el).setName("Catalog and reactions folder").setDesc("Contains catalog.json and reactions.json. Close the feed before applying.")
         .addText(input => input.setValue(draft.folder).onChange(value => { draft.folder = value; }));
+      new Setting(el).setName("GitHub repository")
+        .setDesc("Optional. Import new files from batches/ at startup. Leave blank to disable.")
+        .addText(input => input.setPlaceholder("owner/repo").setValue(draft.repository)
+          .onChange(value => { draft.repository = value; }));
+      if (owner.app.secretStorage && SecretComponent) {
+        const setting = new Setting(el).setName("GitHub token")
+          .setDesc("For private repositories only. Select a secret with read access to repository contents.");
+        new SecretComponent(owner.app, setting.controlEl).setValue(draft.secret)
+          .onChange(value => { draft.secret = value ?? ""; });
+      }
       new Setting(el).addButton(button => button.setButtonText("Apply").setCta().onClick(async () => {
         button.setDisabled(true);
         try {
-          for (const key of Object.keys(draft) as (keyof Paths)[]) draft[key] = cleanPath(draft[key]);
+          draft.folder = cleanPath(draft.folder);
+          draft.repository = repository(draft.repository);
+          if (!draft.repository) draft.secret = "";
           await apply(draft);
           Object.assign(current, draft);
           this.display();
@@ -271,6 +286,49 @@ function pathSettings(owner: Plugin, current: Paths, apply: (next: Paths) => Pro
 
 export default class HackertubePlugin extends Plugin {
   private paths = {...defaults};
+
+  private importing = false;
+  private stopped = false;
+
+  private async importGitHub(manual = false) {
+    const { repository: repo, folder, secret } = this.paths;
+    if (!repo || this.importing || this.stopped) {
+      if (manual) new Notice(repo ? "Импорт уже идёт." : "Укажите репозиторий в настройках Hackertube.");
+      return;
+    }
+    this.importing = true;
+    try {
+      const token = secret ? this.app.secretStorage?.getSecret(secret) : null;
+      if (secret && !token) throw Error("Выберите доступный секрет GitHub в настройках.");
+      const vault = this.app.vault;
+      const path = folder + "/catalog.json";
+      const file = vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) throw Error("Не найден " + path);
+      const key = "hackertube:batches:" + JSON.stringify([repo, path]);
+      const seen = new Set<string>(this.app.loadLocalStorage?.(key) ?? []);
+      const count = await syncBatches(repo, async (url, raw) => {
+        if (this.stopped) throw Error("Импорт остановлен.");
+        const headers = { Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json" };
+        if (token) headers["Authorization"] = "Bearer " + token;
+        const response = await requestUrl({ url, headers, throw: false });
+        if (response.status !== 200) throw Error("GitHub HTTP " + response.status + ". Проверьте адрес и доступ.");
+        return JSON.parse(response.text);
+      }, seen, async batch => {
+        if (this.stopped || file.path !== path) throw Error("Импорт остановлен.");
+        if (!appendBatch(await vault.read(file), batch).added) return 0;
+        let added = 0;
+        await vault.process(file, text => {
+          const result = appendBatch(text, batch);
+          added = result.added;
+          return result.text;
+        });
+        return added;
+      }, () => this.app.saveLocalStorage?.(key, [...seen]));
+      if (manual || count) new Notice("Hackertube · Добавлено из GitHub: " + count);
+    } catch (error) {
+      if (!this.stopped) new Notice("Hackertube · " + error.message);
+    } finally { this.importing = false; }
+  }
 
   private async prepareCatalog() {
     const { vault } = this.app;
@@ -294,11 +352,14 @@ export default class HackertubePlugin extends Plugin {
     this.paths = {...defaults, ...(await this.loadData())?.paths};
     this.addSettingTab(pathSettings(this, this.paths, async next => {
       if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) throw Error("Close Hackertube tabs first.");
+      if (this.importing) throw Error("Дождитесь завершения импорта.");
       const previous = this.paths.folder;
       this.paths.folder = next.folder;
       try {
         await this.prepareCatalog();
         await this.saveData({...await this.loadData(), paths: next});
+        Object.assign(this.paths, next);
+        if (next.repository) void this.importGitHub(true);
       } catch (error) { this.paths.folder = previous; throw error; }
     }));
     try {
@@ -307,6 +368,11 @@ export default class HackertubePlugin extends Plugin {
       console.error("Hackertube catalog setup failed", error);
       new Notice("Hackertube: could not initialize " + this.paths.folder);
     }
+    this.stopped = false;
+    this.register(() => { this.stopped = true; });
+    this.app.workspace.onLayoutReady(() => { void this.importGitHub(); });
+    this.addCommand({ id: "import-github", name: "Импортировать подборки из GitHub",
+      callback: () => this.importGitHub(true) });
     this.registerView(VIEW_TYPE, (leaf) => new HackertubeView(leaf, this.paths, this));
     this.addRibbonIcon("film", "HackerTube", () => this.openFeed());
     this.addCommand({ id: "open-feed", name: "Открыть ленту", callback: () => this.openFeed() });
